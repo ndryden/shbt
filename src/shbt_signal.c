@@ -573,7 +573,7 @@ void shbt_sigaction_handler(int sig_num, siginfo_t* info, void* void_ucontext) {
   }
   shbt_print_signal(sig_num, info);
   shbt_print_to_stderr("Backtrace:\n");
-  shbt_print_backtrace_fd(STDERR_FILENO);
+  shbt_print_backtrace(shbt_print_to_stderr);
   if (sig_info->callback != NULL) {
     sig_info->callback(sig_num);
   }
@@ -631,15 +631,18 @@ bool shbt_register_signal_handler(int sig_num, shbt_exit_action_t exit_action,
   }
 #endif
   sig_info->callback = callback;
-  // Set up the signal handler stack if needed.
+// Set up the signal handler stack if needed.
+// Use a larger stack than SIGSTKSZ (8KB) because libunwind needs significant
+// stack space for unw_context_t, unw_cursor_t, and unwinding operations.
+#define SHBT_SIGNAL_STACK_SIZE (64 * 1024)
   if (signal_handler_stack == NULL) {
-    signal_handler_stack = malloc(SIGSTKSZ);
+    signal_handler_stack = malloc(SHBT_SIGNAL_STACK_SIZE);
     if (signal_handler_stack == NULL) {
       return false;
     }
     stack_t ss;
     ss.ss_sp = signal_handler_stack;
-    ss.ss_size = SIGSTKSZ;
+    ss.ss_size = SHBT_SIGNAL_STACK_SIZE;
     ss.ss_flags = 0;
     if (sigaltstack(&ss, NULL) < 0) {
       return false;
@@ -744,15 +747,6 @@ bool shbt_register_fatal_handlers() {
   return shbt_register_signal_handlers(
     sig_nums, (sizeof(sig_nums) / sizeof(int)) - 1,  // Ignore last 0.
     SHBT_EXIT_ACTION_EXIT, NULL);
-}
-
-bool shbt_register_signal_callback(int sig_num, void (*callback)(int)) {
-  struct shbt_signal_info* sig_info = shbt_get_signal_info(sig_num);
-  if (sig_info == NULL) {
-    return false;
-  }
-  sig_info->callback = callback;
-  return true;
 }
 
 bool shbt_register_signal_exit_action(int sig_num,

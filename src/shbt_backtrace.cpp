@@ -14,9 +14,11 @@
  */
 
 #define _XOPEN_SOURCE 500
+#include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define UNW_LOCAL_ONLY  // Only need the local API for libunwind.
 #include <libunwind.h>
@@ -24,8 +26,12 @@
 #include "shbt/shbt.h"
 #include "shbt/shbt_internal.h"
 
-bool shbt_collect_backtrace(shbt_frame_t trace[], size_t num_frames,
-                            size_t* num_valid_frames) {
+constexpr size_t kNumTrace = 128;
+static thread_local shbt_frame_t tls_trace[kNumTrace];
+static thread_local size_t tls_num_valid_frames = 0;
+
+bool shbt_collect_backtrace_frames(shbt_frame_t trace[], size_t num_frames,
+                                   size_t* num_valid_frames) {
   unw_context_t context;
   unw_getcontext(&context);
   unw_cursor_t cursor;
@@ -33,64 +39,62 @@ bool shbt_collect_backtrace(shbt_frame_t trace[], size_t num_frames,
   size_t cur_frame = 0;
   const char* unknown_symbol_str = "(unknown symbol)";
   while (cur_frame < num_frames && unw_step(&cursor) > 0) {
-    unw_word_t offp;
+    unw_word_t ip;
+    if (unw_get_reg(&cursor, UNW_REG_IP, &ip) == 0) {
+      trace[cur_frame].addr = ip;
+    } else {
+      trace[cur_frame].addr = 0;
+    }
+    unw_word_t offp = 0;
     if (unw_get_proc_name(&cursor, trace[cur_frame].symbol,
                           sizeof(trace[cur_frame].symbol), &offp)) {
       // Failed to get symbol name.
       strncpy(trace[cur_frame].symbol, unknown_symbol_str,
               sizeof(trace[cur_frame].symbol));
     }
+    trace[cur_frame].offset = offp;
     ++cur_frame;
   }
   *num_valid_frames = cur_frame;
   return true;
 }
 
-bool shbt_print_collected_backtrace_fd(shbt_frame_t trace[], size_t num_frames,
-                                       int fd) {
-  char str_buf[128] = {0};  // Should be sufficiently large.
-  char demangled_symbol[1024] = {0};
+void shbt_print_saved_backtrace(print_func_t print_func) {
+  shbt_frame_t *trace = tls_trace;
+  size_t num_frames = tls_num_valid_frames;
+  char str_buf[128];  // Should be sufficiently large.
+  char demangled_symbol[512];
+  char bt_buf[1024];
+
   for (size_t cur_frame = 0; cur_frame < num_frames; ++cur_frame) {
     // Print frame number, with manual padding.
     if (cur_frame < 10) {
-      shbt_safe_print("   ", fd);
+      print_func("   ");
     } else if (cur_frame < 100) {
-      shbt_safe_print("  ", fd);
+      print_func("  ");
     } else if (cur_frame < 1000) {
-      shbt_safe_print(" ", fd);
+      print_func(" ");
     }
     shbt_itoa(cur_frame, str_buf, sizeof(str_buf), 10, 0);
-    shbt_safe_print(str_buf, fd);
-    shbt_safe_print(": ", fd);
+    print_func(str_buf);
+    print_func(": ");
     if (shbt_demangle(trace[cur_frame].symbol, demangled_symbol,
                       sizeof(demangled_symbol))) {
-      shbt_safe_print(demangled_symbol, fd);
-#ifdef SHBT_USE_BUILTIN_IA64_DEMANGLER
-      // Print the mangled symbol too, since this demangler doesn't fully
-      // demangle some C++ stuff (function/template arguments, etc.).
-      shbt_safe_print(" (", fd);
-      shbt_safe_print(trace[cur_frame].symbol, fd);
-      shbt_safe_print(")", fd);
-#endif
+      snprintf(bt_buf, sizeof(bt_buf), "0x%016zx <%s+0x%zx>\n", trace[cur_frame].addr, demangled_symbol, trace[cur_frame].offset);
     } else {
-      shbt_safe_print(trace[cur_frame].symbol, fd);
+      snprintf(bt_buf, sizeof(bt_buf), "0x%016zx <%s+0x%zx>\n", trace[cur_frame].addr, trace[cur_frame].symbol, trace[cur_frame].offset);
     }
-    shbt_safe_print("\n", fd);
+    print_func(bt_buf);
   }
-  return true;
 }
 
-bool shbt_print_backtrace_fd(int fd) {
-  size_t depth = shbt_get_stack_depth();
-  shbt_frame_t trace[depth];
-  size_t valid_depth = 0;
-  if (!shbt_collect_backtrace(trace, depth, &valid_depth)) {
-    return false;
-  }
-  if (!shbt_print_collected_backtrace_fd(trace, valid_depth, fd)) {
-    return false;
-  }
-  return true;
+void shbt_save_backtrace() {
+  shbt_collect_backtrace_frames(tls_trace, kNumTrace, &tls_num_valid_frames);
+}
+
+void shbt_print_backtrace(print_func_t print_func) {
+  shbt_collect_backtrace_frames(tls_trace, kNumTrace, &tls_num_valid_frames);
+  shbt_print_saved_backtrace(print_func);
 }
 
 size_t shbt_get_stack_depth() {
