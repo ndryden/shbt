@@ -92,10 +92,21 @@ shbt_set_worker_timeout_ms(1000);
 shbt_register_fatal_handlers();
 ```
 
+It can also be enabled without changing application code by setting
+`SHBT_WORKER_MODE=1` before registering handlers. In that case,
+`shbt_register_signal_handler()` enables worker mode internally.
+
 No separate worker callback API is needed. In worker mode, the existing
 `shbt_register_signal_handler()` callback runs on the worker thread. In
 best-effort mode, it still runs in signal-handler context, matching the
 legacy behavior.
+
+#### Best-Effort Mode vs Worker Mode
+
+Mode | Advantages | Disadvantages
+---- | ---------- | -------------
+Best-effort mode | Lowest overhead; no worker thread, pipe, or event queue; preserves the legacy behavior exactly; works as the fallback when worker setup is not requested. | Runs detailed diagnostics and user callbacks directly from signal-handler context; stack unwinding, symbol handling, and most user callbacks are not strictly async-signal-safe; higher risk of deadlock or reentrancy problems if the interrupted thread held a lock used by diagnostics or callback code.
+Worker mode | Moves detailed diagnostics and `shbt_register_signal_handler()` callbacks to a normal worker thread; reduces the amount of complex work performed inside the signal handler; lowers the risk from unsafe callback/backtrace code; can be enabled by API or with `SHBT_WORKER_MODE=1`; uses a timeout so the signal handler can continue if the worker stalls. | Adds a worker thread, pipe, event slots, and synchronization; still runs inside the crashing process, so it is not as isolated as an external crash reporter; not a fully strict async-signal-safe design because the handler still submits and waits for worker events; callbacks can still deadlock or corrupt shared state if they are not written carefully; alternate signal stacks remain per-thread and must be installed where needed.
 
 Worker mode is still part of the crashing process; it is not an external
 crash reporter. Alternate signal stacks are installed per thread by the
