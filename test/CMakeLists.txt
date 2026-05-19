@@ -56,6 +56,22 @@ if (SHBT_SANITIZER STREQUAL "address")
     LABELS "asan")
 endif ()
 
+add_executable(worker_env_mode
+  worker_env_mode.c
+  ../src/shbt_signal.c
+  ../src/shbt_worker.c
+  ../src/shbt_altstack.c
+  ../src/shbt_utils.c)
+target_include_directories(worker_env_mode PRIVATE
+  "${CMAKE_BINARY_DIR}"
+  "${CMAKE_SOURCE_DIR}/include")
+target_link_libraries(worker_env_mode PRIVATE Threads::Threads)
+add_test(NAME worker_env_mode COMMAND worker_env_mode)
+if (SHBT_SANITIZER STREQUAL "address")
+  set_tests_properties(worker_env_mode PROPERTIES
+    LABELS "asan")
+endif ()
+
 add_executable(worker_existing_callback
   worker_existing_callback.c
   ../src/shbt_signal.c

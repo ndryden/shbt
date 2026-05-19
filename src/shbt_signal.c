@@ -349,6 +349,11 @@ static bool shbt_is_valid_exit_action(shbt_exit_action_t exit_action) {
          exit_action == SHBT_EXIT_ACTION_RERAISE;
 }
 
+static bool shbt_worker_mode_env_enabled(void) {
+  const char* env_worker_mode = getenv("SHBT_WORKER_MODE");
+  return env_worker_mode != NULL && strcmp(env_worker_mode, "1") == 0;
+}
+
 static bool shbt_sync_worker_callbacks_locked(void) {
   for (size_t i = 0; sig_info[i].sig_name != NULL; ++i) {
     void (*callback)(int) =
@@ -730,6 +735,12 @@ bool shbt_register_signal_handler(int sig_num, shbt_exit_action_t exit_action,
   }
 #endif
   if (!shbt_altstack_install_for_current_thread_impl()) {
+    pthread_mutex_unlock(&shbt_registration_mutex);
+    return false;
+  }
+  if (shbt_worker_get_mode_impl() != SHBT_HANDLER_MODE_WORKER &&
+      shbt_worker_mode_env_enabled() &&
+      !shbt_worker_enable_impl(shbt_sync_worker_callbacks_locked)) {
     pthread_mutex_unlock(&shbt_registration_mutex);
     return false;
   }
