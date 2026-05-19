@@ -340,9 +340,6 @@ static const struct shbt_signal_code_info sigsys_codes[] = {
 static int mpi_rank = -1;
 #endif
 
-static void* signal_handler_stack = NULL;
-static pthread_t signal_handler_stack_thread;
-static bool signal_handler_stack_thread_valid = false;
 static _Atomic bool shbt_is_cleaning_up = false;
 static pthread_mutex_t shbt_registration_mutex = PTHREAD_MUTEX_INITIALIZER;
 
@@ -350,6 +347,68 @@ static bool shbt_is_valid_exit_action(shbt_exit_action_t exit_action) {
   return exit_action == SHBT_EXIT_ACTION_EXIT ||
          exit_action == SHBT_EXIT_ACTION_RETURN ||
          exit_action == SHBT_EXIT_ACTION_RERAISE;
+}
+
+static bool shbt_sync_worker_callbacks_locked(void) {
+  for (size_t i = 0; sig_info[i].sig_name != NULL; ++i) {
+    void (*callback)(int) =
+      atomic_load_explicit(&sig_info[i].callback, memory_order_relaxed);
+    if (!shbt_worker_set_callback_impl(sig_info[i].sig_num, callback)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool shbt_enable_worker_mode(void) {
+  if (atomic_load_explicit(&shbt_is_cleaning_up, memory_order_acquire)) {
+    return false;
+  }
+  pthread_mutex_lock(&shbt_registration_mutex);
+  if (atomic_load_explicit(&shbt_is_cleaning_up, memory_order_acquire)) {
+    pthread_mutex_unlock(&shbt_registration_mutex);
+    return false;
+  }
+  bool enabled = shbt_worker_enable_impl(shbt_sync_worker_callbacks_locked);
+  pthread_mutex_unlock(&shbt_registration_mutex);
+  return enabled;
+}
+
+bool shbt_disable_worker_mode(void) {
+  pthread_mutex_lock(&shbt_registration_mutex);
+  bool disabled = shbt_worker_disable_impl();
+  pthread_mutex_unlock(&shbt_registration_mutex);
+  return disabled;
+}
+
+bool shbt_set_worker_timeout_ms(unsigned int timeout_ms) {
+  return shbt_worker_set_timeout_ms_impl(timeout_ms);
+}
+
+static void shbt_finish_signal_action(int sig_num,
+                                      shbt_exit_action_t exit_action,
+                                      int saved_errno) {
+  if (exit_action == SHBT_EXIT_ACTION_EXIT) {
+    _exit(EXIT_FAILURE);
+  } else if (exit_action == SHBT_EXIT_ACTION_RETURN) {
+    errno = saved_errno;
+    return;
+  } else if (exit_action == SHBT_EXIT_ACTION_RERAISE) {
+    // Restore the default signal handler.
+    struct sigaction sa;
+    sa.sa_handler = SIG_DFL;
+    sigfillset(&sa.sa_mask);
+    sa.sa_flags = SA_RESTART;
+    if (sigaction(sig_num, &sa, NULL) < 0) {
+      shbt_print_to_stderr(
+        "SHBT: Error trying to restore default signal handler\n");
+      _exit(EXIT_FAILURE);
+    }
+    raise(sig_num);  // Reraise the signal for the default handler.
+  } else {
+    shbt_print_to_stderr("SHBT: Unknown exit action\n");
+    _exit(EXIT_FAILURE);
+  }
 }
 
 struct shbt_signal_info* shbt_get_signal_info(int sig_num) {
@@ -597,7 +656,6 @@ void shbt_print_signal(int sig_num, siginfo_t* info) {
 }
 
 void shbt_sigaction_handler(int sig_num, siginfo_t* info, void* void_ucontext) {
-  (void) void_ucontext;
   int saved_errno = errno;
   struct shbt_signal_info* sig_info = shbt_get_signal_info(sig_num);
   if (sig_info == NULL) {
@@ -605,6 +663,16 @@ void shbt_sigaction_handler(int sig_num, siginfo_t* info, void* void_ucontext) {
     // registered if we can't get the SHBT signal info struct.
     shbt_print_to_stderr("SHBT: Could not get signal info in signal handler\n");
     _exit(EXIT_FAILURE);
+  }
+  shbt_exit_action_t exit_action = (shbt_exit_action_t) atomic_load_explicit(
+    &sig_info->exit_action, memory_order_relaxed);
+  if (shbt_worker_get_mode_impl() == SHBT_HANDLER_MODE_WORKER) {
+    if (!shbt_worker_submit_signal_event(sig_num, info, void_ucontext,
+                                         exit_action)) {
+      shbt_print_to_stderr("SHBT: worker unavailable while handling signal\n");
+    }
+    shbt_finish_signal_action(sig_num, exit_action, saved_errno);
+    return;
   }
   shbt_print_signal(sig_num, info);
   shbt_print_to_stderr("Backtrace:\n");
@@ -614,29 +682,7 @@ void shbt_sigaction_handler(int sig_num, siginfo_t* info, void* void_ucontext) {
   if (callback != NULL) {
     callback(sig_num);
   }
-  shbt_exit_action_t exit_action = (shbt_exit_action_t) atomic_load_explicit(
-    &sig_info->exit_action, memory_order_relaxed);
-  if (exit_action == SHBT_EXIT_ACTION_EXIT) {
-    _exit(EXIT_FAILURE);
-  } else if (exit_action == SHBT_EXIT_ACTION_RETURN) {
-    errno = saved_errno;
-    return;
-  } else if (exit_action == SHBT_EXIT_ACTION_RERAISE) {
-    // Restore the default signal handler.
-    struct sigaction sa;
-    sa.sa_handler = SIG_DFL;
-    sigfillset(&sa.sa_mask);
-    sa.sa_flags = SA_RESTART;
-    if (sigaction(sig_num, &sa, NULL) < 0) {
-      shbt_print_to_stderr(
-        "SHBT: Error trying to restore default signal handler\n");
-      _exit(EXIT_FAILURE);
-    }
-    raise(sig_num);  // Reraise the signal for the default handler.
-  } else {
-    shbt_print_to_stderr("SHBT: Unknown exit action\n");
-    _exit(EXIT_FAILURE);
-  }
+  shbt_finish_signal_action(sig_num, exit_action, saved_errno);
 }
 
 bool shbt_register_signal_handler(int sig_num, shbt_exit_action_t exit_action,
@@ -683,28 +729,9 @@ bool shbt_register_signal_handler(int sig_num, shbt_exit_action_t exit_action,
     }
   }
 #endif
-// Set up the signal handler stack if needed.
-// Use a larger stack than SIGSTKSZ (8KB) because libunwind needs significant
-// stack space for unw_context_t, unw_cursor_t, and unwinding operations.
-#define SHBT_SIGNAL_STACK_SIZE (64 * 1024)
-  if (signal_handler_stack == NULL) {
-    signal_handler_stack = malloc(SHBT_SIGNAL_STACK_SIZE);
-    if (signal_handler_stack == NULL) {
-      pthread_mutex_unlock(&shbt_registration_mutex);
-      return false;
-    }
-    stack_t ss;
-    ss.ss_sp = signal_handler_stack;
-    ss.ss_size = SHBT_SIGNAL_STACK_SIZE;
-    ss.ss_flags = 0;
-    if (sigaltstack(&ss, NULL) < 0) {
-      free(signal_handler_stack);
-      signal_handler_stack = NULL;
-      pthread_mutex_unlock(&shbt_registration_mutex);
-      return false;
-    }
-    signal_handler_stack_thread = pthread_self();
-    signal_handler_stack_thread_valid = true;
+  if (!shbt_altstack_install_for_current_thread_impl()) {
+    pthread_mutex_unlock(&shbt_registration_mutex);
+    return false;
   }
   struct sigaction sa;
   sa.sa_sigaction = &shbt_sigaction_handler;
@@ -717,12 +744,24 @@ bool shbt_register_signal_handler(int sig_num, shbt_exit_action_t exit_action,
   atomic_store_explicit(&sig_info->exit_action, (int) selected_exit_action,
                         memory_order_relaxed);
   atomic_store_explicit(&sig_info->callback, callback, memory_order_relaxed);
+  if (shbt_worker_get_mode_impl() == SHBT_HANDLER_MODE_WORKER &&
+      !shbt_worker_set_callback_impl(sig_num, callback)) {
+    atomic_store_explicit(&sig_info->exit_action, previous_exit_action,
+                          memory_order_relaxed);
+    atomic_store_explicit(&sig_info->callback, previous_callback,
+                          memory_order_relaxed);
+    pthread_mutex_unlock(&shbt_registration_mutex);
+    return false;
+  }
   struct sigaction old_action;
   if (sigaction(sig_num, &sa, &old_action) < 0) {
     atomic_store_explicit(&sig_info->exit_action, previous_exit_action,
                           memory_order_relaxed);
     atomic_store_explicit(&sig_info->callback, previous_callback,
                           memory_order_relaxed);
+    if (shbt_worker_get_mode_impl() == SHBT_HANDLER_MODE_WORKER) {
+      shbt_worker_set_callback_impl(sig_num, previous_callback);
+    }
     pthread_mutex_unlock(&shbt_registration_mutex);
     return false;
   }
@@ -864,17 +903,8 @@ void __attribute__((destructor)) shbt_cleanup() {
       sig_info[i].has_old_action = false;
     }
   }
-  if (signal_handler_stack != NULL && signal_handler_stack_thread_valid &&
-      pthread_equal(signal_handler_stack_thread, pthread_self())) {
-    // sigaltstack state is per-thread; never free a stack installed elsewhere.
-    stack_t ss;
-    ss.ss_sp = NULL;
-    ss.ss_size = 0;
-    ss.ss_flags = SS_DISABLE;
-    sigaltstack(&ss, NULL);
-    free(signal_handler_stack);
-    signal_handler_stack = NULL;
-    signal_handler_stack_thread_valid = false;
-  }
+  shbt_altstack_cleanup_for_current_thread_impl();
+  shbt_altstack_prepare_for_unload_impl();
   pthread_mutex_unlock(&shbt_registration_mutex);
+  shbt_worker_cleanup_impl();
 }

@@ -68,8 +68,10 @@ typedef enum shbt_exit_action {
  * stack unwinding and symbol handling that are not guaranteed to be strictly
  * POSIX async-signal-safe.
  *
- * If callback is non-NULL, it is invoked from the signal handler context and
- * must obey the same restrictions as any other signal handler code.
+ * In the default best-effort mode, if callback is non-NULL, it is invoked from
+ * the signal handler context and must obey the same restrictions as any other
+ * signal handler code. In worker mode, the callback is invoked from the worker
+ * thread.
  *
  * It can then take one of three actions:
  *   1. Exit the program (default).
@@ -132,6 +134,31 @@ bool shbt_register_fatal_handlers();
  */
 bool shbt_register_signal_exit_action(int sig_num,
                                       shbt_exit_action_t exit_action);
+
+/**
+ * Enable worker signal handler mode.
+ *
+ * In worker mode, signal handlers notify a worker thread to print diagnostics
+ * and invoke callbacks. Existing callbacks registered with
+ * shbt_register_signal_handler run on the worker thread in this mode.
+ */
+bool shbt_enable_worker_mode(void);
+
+/**
+ * Disable worker signal handler mode.
+ *
+ * Returns false if worker mode is not enabled or if a worker event is being
+ * processed.
+ */
+bool shbt_disable_worker_mode(void);
+
+/**
+ * Set the worker-mode wait budget in milliseconds.
+ *
+ * A value of 0 makes signal handlers notify the worker and continue with the
+ * configured exit action without waiting.
+ */
+bool shbt_set_worker_timeout_ms(unsigned int timeout_ms);
 
 #ifdef __cplusplus
 }  // extern "C"

@@ -2,5 +2,7 @@
 \#*\#
 .#\*
 .dir-locals.el
+.codex
 
 /build/
+/build-*/

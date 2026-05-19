@@ -74,6 +74,36 @@ Basically:
 shbt_register_fatal_handlers();
 ```
 
+### Worker Mode
+
+By default, SHBT keeps its historical best-effort behavior: detailed
+diagnostics and callbacks registered with `shbt_register_signal_handler()`
+run from the signal handler itself. Worker mode moves detailed diagnostics
+and those same callbacks to a dedicated in-process worker thread.
+
+Worker mode can be enabled before or after registering handlers:
+
+```C
+#include "shbt/shbt.h"
+
+// Inside your main/startup/init function:
+shbt_enable_worker_mode();
+shbt_set_worker_timeout_ms(1000);
+shbt_register_fatal_handlers();
+```
+
+No separate worker callback API is needed. In worker mode, the existing
+`shbt_register_signal_handler()` callback runs on the worker thread. In
+best-effort mode, it still runs in signal-handler context, matching the
+legacy behavior.
+
+Worker mode is still part of the crashing process; it is not an external
+crash reporter. Alternate signal stacks are installed per thread by the
+operating system, so each thread that needs alternate-stack protection must
+have it installed for that thread. If the worker does not complete within the
+configured timeout budget, the signal handler prints a minimal timeout
+message and continues with the configured signal exit action.
+
 ### Build Options
 
 There are a few options for customizing the build (beyond the standard

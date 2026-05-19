@@ -15,43 +15,50 @@
 
 #define _XOPEN_SOURCE 500
 #include <errno.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/mman.h>
 
 #include "shbt/shbt.h"
 
 static int fail_next_sigaltstack = 1;
 static int sigaltstack_calls = 0;
-static int track_failed_stack_alloc = 0;
-static void* failed_stack_alloc = NULL;
-static int failed_stack_frees = 0;
+static int track_failed_stack_mapping = 0;
+static void* failed_stack_mapping = NULL;
+static int failed_stack_unmaps = 0;
 
 enum { kSignalStackSize = 64 * 1024 };
 
 int __real_sigaltstack(const stack_t* ss, stack_t* old_ss);
-void* __real_malloc(size_t size);
-void __real_free(void* ptr);
+void* __real_mmap(void* addr, size_t length, int prot, int flags, int fd,
+                  off_t offset);
+int __real_munmap(void* addr, size_t length);
 
-void* __wrap_malloc(size_t size) {
-  void* ptr = __real_malloc(size);
-  if (track_failed_stack_alloc && size == kSignalStackSize &&
-      failed_stack_alloc == NULL) {
-    failed_stack_alloc = ptr;
+void* __wrap_mmap(void* addr, size_t length, int prot, int flags, int fd,
+                  off_t offset) {
+  void* ptr = __real_mmap(addr, length, prot, flags, fd, offset);
+  if (track_failed_stack_mapping && length == kSignalStackSize &&
+      failed_stack_mapping == NULL && ptr != MAP_FAILED) {
+    failed_stack_mapping = ptr;
   }
   return ptr;
 }
 
-void __wrap_free(void* ptr) {
-  if (ptr != NULL && ptr == failed_stack_alloc) {
-    ++failed_stack_frees;
+int __wrap_munmap(void* addr, size_t length) {
+  if (addr != NULL && addr == failed_stack_mapping &&
+      length == kSignalStackSize) {
+    ++failed_stack_unmaps;
   }
-  __real_free(ptr);
+  return __real_munmap(addr, length);
 }
 
 int __wrap_sigaltstack(const stack_t* ss, stack_t* old_ss) {
-  ++sigaltstack_calls;
+  if (ss != NULL && (ss->ss_flags & SS_DISABLE) == 0) {
+    ++sigaltstack_calls;
+  }
   if (fail_next_sigaltstack) {
     fail_next_sigaltstack = 0;
     errno = ENOMEM;
@@ -64,20 +71,29 @@ void shbt_print_backtrace(print_func_t print_func) {
   (void) print_func;
 }
 
+static void* register_on_thread(void* unused) {
+  (void) unused;
+  if (!shbt_register_signal_handler(SIGUSR1, SHBT_EXIT_ACTION_RETURN, NULL)) {
+    fprintf(stderr, "thread registration should install altstack and succeed\n");
+    return (void*) 1;
+  }
+  return NULL;
+}
+
 int main(void) {
 #ifdef SIGUSR1
-  track_failed_stack_alloc = 1;
+  track_failed_stack_mapping = 1;
   if (shbt_register_signal_handler(SIGUSR1, SHBT_EXIT_ACTION_RETURN, NULL)) {
     fprintf(stderr, "first registration should fail\n");
     return 1;
   }
-  track_failed_stack_alloc = 0;
-  if (failed_stack_alloc == NULL) {
-    fprintf(stderr, "failed stack allocation was not observed\n");
+  track_failed_stack_mapping = 0;
+  if (failed_stack_mapping == NULL) {
+    fprintf(stderr, "failed stack mapping was not observed\n");
     return 1;
   }
-  if (failed_stack_frees != 1) {
-    fprintf(stderr, "failed stack allocation was not freed\n");
+  if (failed_stack_unmaps != 1) {
+    fprintf(stderr, "failed stack mapping was not unmapped\n");
     return 1;
   }
   if (!shbt_register_signal_handler(SIGUSR1, SHBT_EXIT_ACTION_RETURN, NULL)) {
@@ -86,6 +102,21 @@ int main(void) {
   }
   if (sigaltstack_calls != 2) {
     fprintf(stderr, "expected 2 sigaltstack calls, got %d\n",
+            sigaltstack_calls);
+    return 1;
+  }
+  pthread_t thread;
+  if (pthread_create(&thread, NULL, register_on_thread, NULL) != 0) {
+    fprintf(stderr, "pthread_create failed\n");
+    return 1;
+  }
+  void* thread_result = NULL;
+  pthread_join(thread, &thread_result);
+  if (thread_result != NULL) {
+    return 1;
+  }
+  if (sigaltstack_calls != 3) {
+    fprintf(stderr, "expected per-thread sigaltstack install, got %d calls\n",
             sigaltstack_calls);
     return 1;
   }

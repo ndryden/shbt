@@ -28,6 +28,12 @@
 
 #include "shbt/shbt.h"
 
+#if defined(__GNUC__) || defined(__clang__)
+#define SHBT_INTERNAL __attribute__((visibility("hidden")))
+#else
+#define SHBT_INTERNAL
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -81,6 +87,28 @@ struct shbt_signal_info* shbt_get_signal_info(int sig_num);
  */
 const struct shbt_signal_code_info* shbt_get_signal_code_info(
   const struct shbt_signal_code_info info_list[], int code_num);
+
+/** Signal handler execution mode. */
+typedef enum shbt_handler_mode {
+  SHBT_HANDLER_MODE_BEST_EFFORT = 0,
+  SHBT_HANDLER_MODE_WORKER,
+  SHBT_HANDLER_MODE_STOPPING
+} shbt_handler_mode_t;
+
+SHBT_INTERNAL bool shbt_worker_enable_impl(bool (*sync_callbacks)(void));
+SHBT_INTERNAL bool shbt_worker_disable_impl(void);
+SHBT_INTERNAL void shbt_worker_cleanup_impl(void);
+SHBT_INTERNAL bool shbt_worker_set_timeout_ms_impl(unsigned int timeout_ms);
+SHBT_INTERNAL shbt_handler_mode_t shbt_worker_get_mode_impl(void);
+SHBT_INTERNAL bool shbt_worker_set_callback_impl(int sig_num,
+                                                void (*callback)(int));
+SHBT_INTERNAL bool shbt_worker_submit_signal_event(
+  int sig_num, siginfo_t* info, void* ucontext,
+  shbt_exit_action_t exit_action);
+
+SHBT_INTERNAL bool shbt_altstack_install_for_current_thread_impl(void);
+SHBT_INTERNAL void shbt_altstack_cleanup_for_current_thread_impl(void);
+SHBT_INTERNAL void shbt_altstack_prepare_for_unload_impl(void);
 
 /**
  * Print detailed signal information to stderr
