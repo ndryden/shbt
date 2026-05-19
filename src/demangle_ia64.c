@@ -23,6 +23,7 @@
  */
 
 #include <stdbool.h>
+#include <limits.h>
 #include <stdio.h>
 #include "shbt/shbt_internal.h"
 
@@ -549,15 +550,23 @@ static bool ParseLocalSourceName(State* state) {
 // If "number_out" is non-null, then *number_out is set to the value of the
 // parsed number on success.
 static bool ParseNumber(State* state, int* number_out) {
+  State copy = *state;
   int sign = 1;
   if (ParseOneCharToken(state, 'n')) {
     sign = -1;
   }
   const char* p = state->mangled_cur;
-  int number = 0;
+  unsigned int number = 0;
+  unsigned int limit =
+    (sign < 0) ? ((unsigned int) INT_MAX) + 1U : (unsigned int) INT_MAX;
   for (; *p != '\0'; ++p) {
     if (IsDigit(*p)) {
-      number = number * 10 + (*p - '0');
+      unsigned int digit = (unsigned int) (*p - '0');
+      if (number > (limit - digit) / 10U) {
+        *state = copy;
+        return false;
+      }
+      number = number * 10U + digit;
     } else {
       break;
     }
@@ -565,10 +574,19 @@ static bool ParseNumber(State* state, int* number_out) {
   if (p != state->mangled_cur) {  // Conversion succeeded.
     state->mangled_cur = p;
     if (number_out != NULL) {
-      *number_out = number * sign;
+      if (sign < 0) {
+        if (number == ((unsigned int) INT_MAX) + 1U) {
+          *number_out = INT_MIN;
+        } else {
+          *number_out = -(int) number;
+        }
+      } else {
+        *number_out = (int) number;
+      }
     }
     return true;
   }
+  *state = copy;
   return false;
 }
 

@@ -15,7 +15,9 @@
 
 #define _XOPEN_SOURCE 500  // For additional signal information.
 #include <errno.h>
+#include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,120 +31,142 @@
 #include <mpi.h>
 #endif
 
+/** Internal information on signals. */
+struct shbt_signal_info {
+  /** Signal number. */
+  int sig_num;
+  /** Name of the signal. */
+  const char* sig_name;
+  /** Description of the signal. */
+  const char* sig_desc;
+  /** Action to take on exit. */
+  atomic_int exit_action;
+  /** Callback to invoke. */
+  _Atomic(void (*)(int)) callback;
+  /** Previous signal action restored during cleanup. */
+  struct sigaction old_action;
+  /** Whether old_action contains a saved signal handler. */
+  bool has_old_action;
+};
+
 // Signal information and bookkeeping.
+#define SHBT_SIGNAL_ENTRY(sig_num_, sig_name_, sig_desc_) \
+  {.sig_num = (sig_num_), \
+   .sig_name = (sig_name_), \
+   .sig_desc = (sig_desc_)}
 static struct shbt_signal_info sig_info[] = {
 #ifdef SIGABRT
-  {SIGABRT, "ABRT", "Abort signal", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGABRT, "ABRT", "Abort signal"),
 #endif
 #ifdef SIGALRM
-  {SIGALRM, "ALRM", "Timer signal", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGALRM, "ALRM", "Timer signal"),
 #endif
 #ifdef SIGBUS
-  {SIGBUS, "BUS", "Bus error", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGBUS, "BUS", "Bus error"),
 #endif
 #ifdef SIGCHLD
-  {SIGCHLD, "CHLD", "Child stopped or terminated", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGCHLD, "CHLD", "Child stopped or terminated"),
 #endif
 #ifdef SIGCLD
-  {SIGCLD, "CLD", "Child stopped or terminated", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGCLD, "CLD", "Child stopped or terminated"),
 #endif
 #ifdef SIGCONT
-  {SIGCONT, "CONT", "Continue if stopped", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGCONT, "CONT", "Continue if stopped"),
 #endif
 #ifdef SIGEMT
-  {SIGEMT, "EMT", "Emulator trap", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGEMT, "EMT", "Emulator trap"),
 #endif
 #ifdef SIGFPE
-  {SIGFPE, "FPE", "Floating-point exception", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGFPE, "FPE", "Floating-point exception"),
 #endif
 #ifdef SIGHUP
-  {SIGHUP, "HUP", "Hangup detected", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGHUP, "HUP", "Hangup detected"),
 #endif
 #ifdef SIGILL
-  {SIGILL, "ILL", "Illegal instruction", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGILL, "ILL", "Illegal instruction"),
 #endif
 #ifdef SIGINFO
-  {SIGINFO, "INFO", "Power failure", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGINFO, "INFO", "Power failure"),
 #endif
 #ifdef SIGINT
-  {SIGINT, "INT", "Interrupt", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGINT, "INT", "Interrupt"),
 #endif
 #ifdef SIGIO
-  {SIGIO, "IO", "I/O now possible", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGIO, "IO", "I/O now possible"),
 #endif
 #ifdef SIGIOT
-  {SIGIOT, "IOT", "IOT trap (abort)", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGIOT, "IOT", "IOT trap (abort)"),
 #endif
 #ifdef SIGKILL
-  {SIGKILL, "KILL", "Kill", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGKILL, "KILL", "Kill"),
 #endif
 #ifdef SIGLOST
-  {SIGLOST, "LOST", "File lock lost", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGLOST, "LOST", "File lock lost"),
 #endif
 #ifdef SIGPIPE
-  {SIGPIPE, "PIPE", "Broken pipe", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGPIPE, "PIPE", "Broken pipe"),
 #endif
 #ifdef SIGPOLL
-  {SIGPOLL, "POLL", "Pollable event", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGPOLL, "POLL", "Pollable event"),
 #endif
 #ifdef SIGPROF
-  {SIGPROF, "PROF", "Profiling timer expired", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGPROF, "PROF", "Profiling timer expired"),
 #endif
 #ifdef SIGPWR
-  {SIGPWR, "PWR", "Power failure", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGPWR, "PWR", "Power failure"),
 #endif
 #ifdef SIGQUIT
-  {SIGQUIT, "QUIT", "Quit", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGQUIT, "QUIT", "Quit"),
 #endif
 #ifdef SIGSEGV
-  {SIGSEGV, "SEGV", "Invalid memory reference", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGSEGV, "SEGV", "Invalid memory reference"),
 #endif
 #ifdef SIGSTKFLT
-  {SIGSTKFLT, "STKFLT", "Stack fault on coprocessor", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGSTKFLT, "STKFLT", "Stack fault on coprocessor"),
 #endif
 #ifdef SIGSTOP
-  {SIGSTOP, "STOP", "Stop process", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGSTOP, "STOP", "Stop process"),
 #endif
 #ifdef SIGTSTP
-  {SIGTSTP, "TSTP", "Stop typed at terminal", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGTSTP, "TSTP", "Stop typed at terminal"),
 #endif
 #ifdef SIGSYS
-  {SIGSYS, "SYS", "Bad system call", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGSYS, "SYS", "Bad system call"),
 #endif
 #ifdef SIGTERM
-  {SIGTERM, "TERM", "Terminate", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGTERM, "TERM", "Terminate"),
 #endif
 #ifdef SIGTRAP
-  {SIGTRAP, "TRAP", "Trace/breakpoint trap", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGTRAP, "TRAP", "Trace/breakpoint trap"),
 #endif
 #ifdef SIGTTIN
-  {SIGTTIN, "TTIN", "Terminal input for background process", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGTTIN, "TTIN", "Terminal input for background process"),
 #endif
 #ifdef SIGTTOU
-  {SIGTTOU, "TTOU", "Terminal output for background process", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGTTOU, "TTOU", "Terminal output for background process"),
 #endif
 #ifdef SIGURG
-  {SIGURG, "URG", "Urgent condition on socket", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGURG, "URG", "Urgent condition on socket"),
 #endif
 #ifdef SIGUSR1
-  {SIGUSR1, "USR1", "User-defined signal 1", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGUSR1, "USR1", "User-defined signal 1"),
 #endif
 #ifdef SIGUSR2
-  {SIGUSR2, "USR2", "User-defined signal 2", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGUSR2, "USR2", "User-defined signal 2"),
 #endif
 #ifdef SIGVTALRM
-  {SIGVTALRM, "VTALRM", "Virtual alarm clock", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGVTALRM, "VTALRM", "Virtual alarm clock"),
 #endif
 #ifdef SIGXCPU
-  {SIGXCPU, "XCPU", "CPU time limit exceeded", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGXCPU, "XCPU", "CPU time limit exceeded"),
 #endif
 #ifdef SIGXFSZ
-  {SIGXFSZ, "XFSZ", "File size limit exceeded", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGXFSZ, "XFSZ", "File size limit exceeded"),
 #endif
 #ifdef SIGWINCH
-  {SIGWINCH, "WINCH", "Window resize", 0, NULL},
+  SHBT_SIGNAL_ENTRY(SIGWINCH, "WINCH", "Window resize"),
 #endif
-  {0, NULL, NULL, 0, NULL}};
+  SHBT_SIGNAL_ENTRY(0, NULL, NULL)};
 
 // Generic signal codes.
 static const struct shbt_signal_code_info generic_codes[] = {
@@ -317,6 +341,16 @@ static int mpi_rank = -1;
 #endif
 
 static void* signal_handler_stack = NULL;
+static pthread_t signal_handler_stack_thread;
+static bool signal_handler_stack_thread_valid = false;
+static _Atomic bool shbt_is_cleaning_up = false;
+static pthread_mutex_t shbt_registration_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static bool shbt_is_valid_exit_action(shbt_exit_action_t exit_action) {
+  return exit_action == SHBT_EXIT_ACTION_EXIT ||
+         exit_action == SHBT_EXIT_ACTION_RETURN ||
+         exit_action == SHBT_EXIT_ACTION_RERAISE;
+}
 
 struct shbt_signal_info* shbt_get_signal_info(int sig_num) {
   for (size_t i = 0; sig_info[i].sig_name != NULL; ++i) {
@@ -564,6 +598,7 @@ void shbt_print_signal(int sig_num, siginfo_t* info) {
 
 void shbt_sigaction_handler(int sig_num, siginfo_t* info, void* void_ucontext) {
   (void) void_ucontext;
+  int saved_errno = errno;
   struct shbt_signal_info* sig_info = shbt_get_signal_info(sig_num);
   if (sig_info == NULL) {
     // This should never happen, since this signal handler shouldn't be
@@ -574,14 +609,19 @@ void shbt_sigaction_handler(int sig_num, siginfo_t* info, void* void_ucontext) {
   shbt_print_signal(sig_num, info);
   shbt_print_to_stderr("Backtrace:\n");
   shbt_print_backtrace(shbt_print_to_stderr);
-  if (sig_info->callback != NULL) {
-    sig_info->callback(sig_num);
+  void (*callback)(int) =
+    atomic_load_explicit(&sig_info->callback, memory_order_relaxed);
+  if (callback != NULL) {
+    callback(sig_num);
   }
-  if (sig_info->exit_action == SHBT_EXIT_ACTION_EXIT) {
+  shbt_exit_action_t exit_action = (shbt_exit_action_t) atomic_load_explicit(
+    &sig_info->exit_action, memory_order_relaxed);
+  if (exit_action == SHBT_EXIT_ACTION_EXIT) {
     _exit(EXIT_FAILURE);
-  } else if (sig_info->exit_action == SHBT_EXIT_ACTION_RETURN) {
+  } else if (exit_action == SHBT_EXIT_ACTION_RETURN) {
+    errno = saved_errno;
     return;
-  } else if (sig_info->exit_action == SHBT_EXIT_ACTION_RERAISE) {
+  } else if (exit_action == SHBT_EXIT_ACTION_RERAISE) {
     // Restore the default signal handler.
     struct sigaction sa;
     sa.sa_handler = SIG_DFL;
@@ -601,24 +641,37 @@ void shbt_sigaction_handler(int sig_num, siginfo_t* info, void* void_ucontext) {
 
 bool shbt_register_signal_handler(int sig_num, shbt_exit_action_t exit_action,
                                   void (*callback)(int)) {
-  struct shbt_signal_info* sig_info = shbt_get_signal_info(sig_num);
-  if (sig_info == NULL) {
+  if (atomic_load_explicit(&shbt_is_cleaning_up, memory_order_acquire)) {
     return false;
   }
+  pthread_mutex_lock(&shbt_registration_mutex);
+  if (atomic_load_explicit(&shbt_is_cleaning_up, memory_order_acquire)) {
+    pthread_mutex_unlock(&shbt_registration_mutex);
+    return false;
+  }
+  struct shbt_signal_info* sig_info = shbt_get_signal_info(sig_num);
+  if (sig_info == NULL) {
+    pthread_mutex_unlock(&shbt_registration_mutex);
+    return false;
+  }
+  if (!shbt_is_valid_exit_action(exit_action)) {
+    pthread_mutex_unlock(&shbt_registration_mutex);
+    return false;
+  }
+  shbt_exit_action_t selected_exit_action = exit_action;
   // Check for an environment variable overriding exit_action.
   char* env_exit_action = getenv("SHBT_SIGNAL_EXIT_ACTION");
   if (env_exit_action != NULL) {
-    if (strncmp(env_exit_action, "EXIT", 4) == 0) {
-      sig_info->exit_action = SHBT_EXIT_ACTION_EXIT;
-    } else if (strncmp(env_exit_action, "RETURN", 6) == 0) {
-      sig_info->exit_action = SHBT_EXIT_ACTION_RETURN;
-    } else if (strncmp(env_exit_action, "RERAISE", 7) == 0) {
-      sig_info->exit_action = SHBT_EXIT_ACTION_RERAISE;
+    if (strcmp(env_exit_action, "EXIT") == 0) {
+      selected_exit_action = SHBT_EXIT_ACTION_EXIT;
+    } else if (strcmp(env_exit_action, "RETURN") == 0) {
+      selected_exit_action = SHBT_EXIT_ACTION_RETURN;
+    } else if (strcmp(env_exit_action, "RERAISE") == 0) {
+      selected_exit_action = SHBT_EXIT_ACTION_RERAISE;
     } else {
+      pthread_mutex_unlock(&shbt_registration_mutex);
       return false;
     }
-  } else {
-    sig_info->exit_action = exit_action;
   }
 #ifdef SHBT_HAVE_MPI
   // Set up MPI rank.
@@ -630,7 +683,6 @@ bool shbt_register_signal_handler(int sig_num, shbt_exit_action_t exit_action,
     }
   }
 #endif
-  sig_info->callback = callback;
 // Set up the signal handler stack if needed.
 // Use a larger stack than SIGSTKSZ (8KB) because libunwind needs significant
 // stack space for unw_context_t, unw_cursor_t, and unwinding operations.
@@ -638,6 +690,7 @@ bool shbt_register_signal_handler(int sig_num, shbt_exit_action_t exit_action,
   if (signal_handler_stack == NULL) {
     signal_handler_stack = malloc(SHBT_SIGNAL_STACK_SIZE);
     if (signal_handler_stack == NULL) {
+      pthread_mutex_unlock(&shbt_registration_mutex);
       return false;
     }
     stack_t ss;
@@ -645,16 +698,39 @@ bool shbt_register_signal_handler(int sig_num, shbt_exit_action_t exit_action,
     ss.ss_size = SHBT_SIGNAL_STACK_SIZE;
     ss.ss_flags = 0;
     if (sigaltstack(&ss, NULL) < 0) {
+      free(signal_handler_stack);
+      signal_handler_stack = NULL;
+      pthread_mutex_unlock(&shbt_registration_mutex);
       return false;
     }
+    signal_handler_stack_thread = pthread_self();
+    signal_handler_stack_thread_valid = true;
   }
   struct sigaction sa;
   sa.sa_sigaction = &shbt_sigaction_handler;
   sigfillset(&sa.sa_mask);
   sa.sa_flags = SA_RESTART | SA_SIGINFO | SA_ONSTACK;
-  if (sigaction(sig_num, &sa, NULL) < 0) {
+  int previous_exit_action =
+    atomic_load_explicit(&sig_info->exit_action, memory_order_relaxed);
+  void (*previous_callback)(int) =
+    atomic_load_explicit(&sig_info->callback, memory_order_relaxed);
+  atomic_store_explicit(&sig_info->exit_action, (int) selected_exit_action,
+                        memory_order_relaxed);
+  atomic_store_explicit(&sig_info->callback, callback, memory_order_relaxed);
+  struct sigaction old_action;
+  if (sigaction(sig_num, &sa, &old_action) < 0) {
+    atomic_store_explicit(&sig_info->exit_action, previous_exit_action,
+                          memory_order_relaxed);
+    atomic_store_explicit(&sig_info->callback, previous_callback,
+                          memory_order_relaxed);
+    pthread_mutex_unlock(&shbt_registration_mutex);
     return false;
   }
+  if (!sig_info->has_old_action) {
+    sig_info->old_action = old_action;
+    sig_info->has_old_action = true;
+  }
+  pthread_mutex_unlock(&shbt_registration_mutex);
   return true;
 }
 
@@ -751,17 +827,54 @@ bool shbt_register_fatal_handlers() {
 
 bool shbt_register_signal_exit_action(int sig_num,
                                       shbt_exit_action_t exit_action) {
-  struct shbt_signal_info* sig_info = shbt_get_signal_info(sig_num);
-  if (sig_info == NULL) {
+  if (atomic_load_explicit(&shbt_is_cleaning_up, memory_order_acquire)) {
     return false;
   }
-  sig_info->exit_action = exit_action;
+  pthread_mutex_lock(&shbt_registration_mutex);
+  if (atomic_load_explicit(&shbt_is_cleaning_up, memory_order_acquire)) {
+    pthread_mutex_unlock(&shbt_registration_mutex);
+    return false;
+  }
+  struct shbt_signal_info* sig_info = shbt_get_signal_info(sig_num);
+  if (sig_info == NULL) {
+    pthread_mutex_unlock(&shbt_registration_mutex);
+    return false;
+  }
+  if (!shbt_is_valid_exit_action(exit_action)) {
+    pthread_mutex_unlock(&shbt_registration_mutex);
+    return false;
+  }
+  atomic_store_explicit(&sig_info->exit_action, (int) exit_action,
+                        memory_order_relaxed);
+  pthread_mutex_unlock(&shbt_registration_mutex);
   return true;
 }
 
 void __attribute__((destructor)) shbt_cleanup() {
-  if (signal_handler_stack != NULL) {
+  pthread_mutex_lock(&shbt_registration_mutex);
+  atomic_store_explicit(&shbt_is_cleaning_up, true, memory_order_release);
+  for (size_t i = 0; sig_info[i].sig_name != NULL; ++i) {
+    if (sig_info[i].has_old_action) {
+      struct sigaction current_action;
+      if (sigaction(sig_info[i].sig_num, NULL, &current_action) == 0 &&
+          (current_action.sa_flags & SA_SIGINFO) &&
+          current_action.sa_sigaction == &shbt_sigaction_handler) {
+        sigaction(sig_info[i].sig_num, &sig_info[i].old_action, NULL);
+      }
+      sig_info[i].has_old_action = false;
+    }
+  }
+  if (signal_handler_stack != NULL && signal_handler_stack_thread_valid &&
+      pthread_equal(signal_handler_stack_thread, pthread_self())) {
+    // sigaltstack state is per-thread; never free a stack installed elsewhere.
+    stack_t ss;
+    ss.ss_sp = NULL;
+    ss.ss_size = 0;
+    ss.ss_flags = SS_DISABLE;
+    sigaltstack(&ss, NULL);
     free(signal_handler_stack);
     signal_handler_stack = NULL;
+    signal_handler_stack_thread_valid = false;
   }
+  pthread_mutex_unlock(&shbt_registration_mutex);
 }

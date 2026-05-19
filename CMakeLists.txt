@@ -22,12 +22,35 @@ set(CMAKE_CXX_STANDARD_REQUIRED TRUE)
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fPIC -g -Wall -Wextra")
 set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} -O0")
 
+set(SHBT_SANITIZER "" CACHE STRING "Enable sanitizer instrumentation")
+set_property(CACHE SHBT_SANITIZER PROPERTY STRINGS "" address undefined thread)
+if (SHBT_SANITIZER)
+  if (NOT CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" OR
+      NOT CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    message(FATAL_ERROR "SHBT_SANITIZER requires GCC or Clang")
+  endif ()
+  if (SHBT_SANITIZER STREQUAL "address")
+    set(SHBT_SANITIZER_FLAGS "-fsanitize=address -fno-omit-frame-pointer")
+  elseif (SHBT_SANITIZER STREQUAL "undefined")
+    set(SHBT_SANITIZER_FLAGS "-fsanitize=undefined -fno-sanitize-recover=undefined")
+  elseif (SHBT_SANITIZER STREQUAL "thread")
+    set(SHBT_SANITIZER_FLAGS "-fsanitize=thread -fno-omit-frame-pointer")
+  else ()
+    message(FATAL_ERROR "Unknown sanitizer: ${SHBT_SANITIZER}")
+  endif ()
+  set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${SHBT_SANITIZER_FLAGS}")
+  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${SHBT_SANITIZER_FLAGS}")
+  set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} ${SHBT_SANITIZER_FLAGS}")
+  set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} ${SHBT_SANITIZER_FLAGS}")
+endif ()
+
 include(GNUInstallDirs)
 include(CTest)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
 
 find_package(Libunwind REQUIRED)
+find_package(Threads REQUIRED)
 
 # Options.
 option(SHBT_ENABLE_MPI "Enable MPI support." OFF)
@@ -68,7 +91,10 @@ target_include_directories(shbt PUBLIC
   $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_INCLUDEDIR}>)
 
-target_link_libraries(shbt PUBLIC LIBUNWIND::libunwind ${CMAKE_DL_LIBS})
+target_link_libraries(shbt PUBLIC
+  LIBUNWIND::libunwind
+  Threads::Threads
+  ${CMAKE_DL_LIBS})
 
 if (SHBT_HAVE_MPI)
   target_link_libraries(shbt PUBLIC MPI::MPI_C)

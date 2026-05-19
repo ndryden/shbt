@@ -34,7 +34,8 @@ void shbt_save_backtrace();
 /**
  * Print a collected backtrace using a print function.
  *
- * This function is safe to call from a signal handler and is thread-safe.
+ * This function is intended for diagnostic use from signal handlers, but does
+ * not guarantee strict POSIX async-signal-safety.
  *
  * @param print_func Function to use for printing.
  */
@@ -62,6 +63,13 @@ typedef enum shbt_exit_action {
  *
  * This signal handler will automatically print signal information and a
  * backtrace to stderr. It can also invoke an optional callback after this
+ *
+ * The installed handler is a best-effort crash diagnostic handler. It uses
+ * stack unwinding and symbol handling that are not guaranteed to be strictly
+ * POSIX async-signal-safe.
+ *
+ * If callback is non-NULL, it is invoked from the signal handler context and
+ * must obey the same restrictions as any other signal handler code.
  *
  * It can then take one of three actions:
  *   1. Exit the program (default).
@@ -128,4 +136,3 @@ bool shbt_register_signal_exit_action(int sig_num,
 #ifdef __cplusplus
 }  // extern "C"
 #endif
-

@@ -33,18 +33,7 @@ extern "C" {
 #endif
 
 /** Internal information on signals. */
-struct shbt_signal_info {
-  /** Signal number. */
-  int sig_num;
-  /** Name of the signal. */
-  const char* sig_name;
-  /** Description of the signal. */
-  const char* sig_desc;
-  /** Action to take on exit. */
-  shbt_exit_action_t exit_action;
-  /** Callback to invoke. */
-  void (*callback)(int);
-};
+struct shbt_signal_info;
 /** Internal information on signal codes. */
 struct shbt_signal_code_info {
   /** Code number. */
@@ -78,8 +67,6 @@ void shbt_print_to_stderr(const char* output);
  *
  * Returns NULL if signal information is not found.
  *
- * This is safe to call from a signal handler.
- *
  * @param sig_num The signal number.
  */
 struct shbt_signal_info* shbt_get_signal_info(int sig_num);
@@ -87,8 +74,6 @@ struct shbt_signal_info* shbt_get_signal_info(int sig_num);
  * Return signal code information struct.
  *
  * Returns NULL if signal code information is not found.
- *
- * This is safe to call from a signal handler.
  *
  * @param info_list List of signal code information for the signal
  * associated with this code.
@@ -99,8 +84,6 @@ const struct shbt_signal_code_info* shbt_get_signal_code_info(
 
 /**
  * Print detailed signal information to stderr
- *
- * This is safe to call from a signal handler.
  *
  * @param sig_num The signal number.
  * @param info Additional signal information.
@@ -166,7 +149,8 @@ typedef struct shbt_frame {
  *
  * This writes at most num_frames to trace.
  *
- * This function is safe to call from a signal handler and is thread-safe.
+ * This function uses libunwind and does not guarantee strict POSIX
+ * async-signal-safety.
  *
  * @param trace Pre-allocated array to store frame info in.
  * @param num_frames Maximum number of frames to write to trace.
@@ -183,7 +167,8 @@ bool shbt_collect_backtrace_frames(shbt_frame_t trace[], size_t num_frames,
  * this many shbt_frame_t entries, it should be sufficient to collect a
  * complete backtrace with shbt_save_backtrace.
  *
- * This function is safe to call from a signal handler and is thread-safe.
+ * This function uses libunwind and does not guarantee strict POSIX
+ * async-signal-safety.
  */
 size_t shbt_get_stack_depth();
 

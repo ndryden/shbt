@@ -6,6 +6,10 @@ SHBT provides a simple API for collecting backtraces and installing
 signal handlers for C/C++ applications. The signal handlers provide
 detailed signal information and a backtrace.
 
+The installed handlers are best-effort crash diagnostics. They use stack
+unwinding and symbol handling that are not guaranteed to be strictly
+POSIX async-signal-safe.
+
 ### Motivation
 
 I find it a very useful debugging aide to get a backtrace whenever
@@ -84,7 +88,7 @@ CMake ones). They are passed as options when running `cmake`.
 * `-D SHBT_DEMANGLER=BUILTIN_IA64|ABI` (default: `BUILTIN_IA64`):
   Select the symbol demangler to use for demangling symbols, in order
   to provide more human-readable function names for C++ code. Options:
-  * `BUILTIN_IA64` (the default): Uses a built-in, signal-handler-safe
+  * `BUILTIN_IA64` (the default): Uses a built-in, allocation-free
     demangler. This currently does not support the full demangling
     process, but can generally give a good indication. When using
     this, the original, mangled symbol is printed as well, in case
